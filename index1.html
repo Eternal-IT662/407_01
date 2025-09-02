@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <title>ตารางรายรับรายจ่าย + คำนวณภาษีรายเดือน</title>
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.25.1/full/pyodide.js"></script>
+  <style>
+    body { font-family: sans-serif; padding: 20px; background: #f9f9f9; }
+    table { border-collapse: collapse; width: 100%; margin-bottom: 20px; background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+    th, td { border: 1px solid #ccc; padding: 8px; text-align: center; }
+    th { background: #eee; }
+    button { padding: 10px 20px; margin: 10px 0; }
+    input, select { width: 100%; box-sizing: border-box; }
+  </style>
+</head>
+<body>
+  <h1>ตารางรายรับ - รายจ่าย</h1>
+  <table id="main-table">
+    <thead>
+      <tr>
+        <th>วันที่</th>
+        <th>รายการ</th>
+        <th>ประเภท</th>
+        <th>จำนวนเงิน</th>
+        <th>ลบ</th>
+      </tr>
+    </thead>
+    <tbody id="table-body"></tbody>
+  </table>
+  <button onclick="addRow()">➕ เพิ่มรายการ</button>
+  <button onclick="calculate()">📊 คำนวณยอดรวม</button>
+  <div id="summary"></div>
+
+  <hr>
+  <h2>ตารางรายได้รายเดือน (เพื่อคำนวณภาษีรายปี)</h2>
+  <table id="monthly-income-table">
+    <thead>
+      <tr><th>เดือน</th><th>รายได้ (บาท)</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>มกราคม</td><td><input type="number" /></td></tr>
+      <tr><td>กุมภาพันธ์</td><td><input type="number" /></td></tr>
+      <tr><td>มีนาคม</td><td><input type="number" /></td></tr>
+      <tr><td>เมษายน</td><td><input type="number" /></td></tr>
+      <tr><td>พฤษภาคม</td><td><input type="number" /></td></tr>
+      <tr><td>มิถุนายน</td><td><input type="number" /></td></tr>
+      <tr><td>กรกฎาคม</td><td><input type="number" /></td></tr>
+      <tr><td>สิงหาคม</td><td><input type="number" /></td></tr>
+      <tr><td>กันยายน</td><td><input type="number" /></td></tr>
+      <tr><td>ตุลาคม</td><td><input type="number" /></td></tr>
+      <tr><td>พฤศจิกายน</td><td><input type="number" /></td></tr>
+      <tr><td>ธันวาคม</td><td><input type="number" /></td></tr>
+    </tbody>
+  </table>
+  <button onclick="calculateTaxYearly()">🧾 คำนวณภาษีรายปี</button>
+  <div id="tax-result"></div>
+
+<script>
+  let pyodideReady = false;
+  let pyodide;
+  async function loadPy() {
+    pyodide = await loadPyodide();
+    await pyodide.runPythonAsync(`
+import json
+
+def calc(data_json):
+    items = json.loads(data_json)
+    income = sum(float(i['amount']) for i in items if i['type'] == 'income')
+    expense = sum(float(i['amount']) for i in items if i['type'] == 'expense')
+    net = income - expense
+    return json.dumps({
+        "income": income,
+        "expense": expense,
+        "net": net
+    })
+
+def calc_tax(income):
+    brackets = [
+        (150000, 0.00),
+        (300000, 0.05),
+        (500000, 0.10),
+        (750000, 0.15),
+        (1000000, 0.20),
+        (2000000, 0.25),
+        (5000000, 0.30),
+        (float('inf'), 0.35),
+    ]
+    remaining = income
+    last = 0
+    tax_total = 0
+    table = []
+    for limit, rate in brackets:
+        if remaining <= 0:
+            break
+        taxable = min(limit - last, remaining)
+        tax = taxable * rate
+        table.append({
+            "range": f"{last+1:,} - {limit:,}",
+            "rate": rate * 100,
+            "taxable": taxable,
+            "tax": tax
+        })
+        tax_total += tax
+        remaining -= taxable
+        last = limit
+    return json.dumps({"total": tax_total, "table": table})
+    `);
+    pyodideReady = true;
+  }
+  loadPy();
+
+  function addRow() {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `
+      <td><input type="date"></td>
+      <td><input type="text"></td>
+      <td>
+        <select>
+          <option value="income">รายรับ</option>
+          <option value="expense">รายจ่าย</option>
+        </select>
+      </td>
+      <td><input type="number"></td>
+      <td><button onclick="this.closest('tr').remove()">🗑️</button></td>
+    `;
+    document.getElementById("table-body").appendChild(tr);
+  }
+  addRow();
+
+  async function calculate() {
+    if (!pyodideReady) return alert("Pyodide ยังโหลดไม่เสร็จ!");
+    const rows = document.querySelectorAll("#table-body tr");
+    const data = [];
+    rows.forEach(row => {
+      const cells = row.querySelectorAll("input, select");
+      const date = cells[0].value;
+      const item = cells[1].value;
+      const type = cells[2].value;
+      const amount = cells[3].value;
+      if (amount) data.push({ date, item, type, amount });
+    });
+    pyodide.globals.set("data_json", JSON.stringify(data));
+    const result_json = pyodide.runPython("calc(data_json)");
+    const result = JSON.parse(result_json);
+    document.getElementById("summary").innerHTML = `
+      <h2>สรุป</h2>
+      รายรับ: ${result.income.toLocaleString()} บาท<br>
+      รายจ่าย: ${result.expense.toLocaleString()} บาท<br>
+      คงเหลือสุทธิ: ${result.net.toLocaleString()} บาท
+    `;
+  }
+
+  async function calculateTaxYearly() {
+    if (!pyodideReady) return alert("Pyodide ยังโหลดไม่เสร็จ!");
+    const inputs = document.querySelectorAll("#monthly-income-table input");
+    let totalIncome = 0;
+    inputs.forEach(input => totalIncome += parseFloat(input.value || 0));
+    pyodide.globals.set("income", totalIncome);
+    const result_json = pyodide.runPython("calc_tax(income)");
+    const result = JSON.parse(result_json);
+
+    let html = `<h2>สรุปภาษีรายปี</h2>
+      <p>รายได้รวมทั้งปี: ${totalIncome.toLocaleString()} บาท</p>
+      <p><strong>รวมภาษีที่ต้องจ่าย: ${result.total.toLocaleString()} บาท</strong></p>
+      <table><thead>
+      <tr><th>ช่วงรายได้</th><th>อัตรา (%)</th><th>เงินที่เสียภาษี</th><th>ภาษี</th></tr>
+      </thead><tbody>`;
+    result.table.forEach(row => {
+      html += `<tr>
+        <td>${row.range}</td>
+        <td>${row.rate.toFixed(2)}</td>
+        <td>${row.taxable.toLocaleString()}</td>
+        <td>${row.tax.toLocaleString()}</td>
+      </tr>`;
+    });
+    html += `</tbody></table>`;
+    document.getElementById("tax-result").innerHTML = html;
+  }
+</script>
+</body>
+</html>
+
+
+
